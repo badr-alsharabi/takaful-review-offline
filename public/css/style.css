@@ -54,6 +54,7 @@ ul.src{margin:6px 0;padding-inline-start:20px;color:#33433a;font-size:.93rem}
 ul.src li{margin:4px 0}
 .nav2{display:flex;gap:8px;margin:10px 0}
 .nav2 .btn{margin:0}
+.next-step{font-size:1.05rem;min-height:58px;box-shadow:0 2px 6px rgba(11,93,46,.18)}
 details.sec{background:#fff;border:1px solid var(--line);border-radius:14px;margin:8px 0}
 details.sec>summary{padding:14px;font-weight:700;cursor:pointer;min-height:52px;list-style:none;display:flex;justify-content:space-between;align-items:center}
 details.sec>summary::-webkit-details-marker{display:none}

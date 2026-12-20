@@ -286,12 +286,24 @@ def main():
                 # الأصل لم يتغير
                 after = [x for x in read_db(A)["atts"] if x["id"] == a1["id"]][0]
                 orig_same = after["sha"] == sha(open(SHOT1, "rb").read()) and after["sha"] == a1["sha"]
+                A.click("#next-to-decision")
+                A.wait_for_selector("#item-card")
+                decision_open = A.locator("#note").count() == 1 and A.locator("#decisions .dbtn").count() == 4
+                A.click('.dbtn[data-dec="agree"]')
+                answer_saved = eventually(lambda: [x for x in read_db(A)["answers"] if x["id"] == "sc-dash" and x["decision"] == "agree"])
+                committed_after_next = eventually(lambda: [c for c in read_db(A)["clarifications"] if c["attachmentId"] == a1["id"] and c["pins"] and abs(c["pins"][0]["x"] - 0.6) < 0.03 and len(c["strokes"]) == 1])
+                A.evaluate("id=>{location.hash='#/annotate/'+id}", a1["id"]); A.wait_for_selector("#pin-element")
+                A.reload(); A.wait_for_selector("#pin-element")
+                pin_after_next = A.input_value("#pin-element") == "زر الحفظ"
+                A.wait_for_function("()=>{const c=document.querySelector('#stage canvas');return c&&c.width>0&&c.height>0}")
+                drawing_visible_after_next = A.evaluate("()=>{const c=document.querySelector('#stage canvas'),d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;for(let i=3;i<d.length;i+=4)if(d[i])return true;return false}")
                 rec("7a. وضع علامة مرقمة وربطها باسم العنصر والمشكلة والتعديل وحفظها واستعادتها", bool(pos_ok) and persisted, "الإحداثيات المحفوظة=%s" % (json.dumps(pin) if pin else None))
                 rec("7b. قلم حر بلون وسماكة محددين، التراجع عن آخر خط، ثم الاستعادة بعد إعادة الفتح", bool(stroke) and stroke["color"] == "#0066cc" and stroke["width"] == 8 and len(stroke["points"]) >= 2 and bool(stroke_undo) and bool(drawing_persisted), "لون=%s، سماكة=%s، نقاط=%s، استعادة=%s" % (stroke and stroke["color"], stroke and stroke["width"], len(stroke["points"]) if stroke else 0, bool(drawing_persisted)))
                 rec("7c. اعتماد التحديدات وحفظ العلامات والرسومات في سجل التوضيحات", bool(clar1) and len(clar_repeat) == 1 and len(clar_edit) == 1 and clar_edit[0]["pins"][0]["change"] == "كبّره وغيّر لونه بعد مراجعة ثانية" and len(clar_edit[0]["strokes"]) == 1, "سجل واحد بعد الاعتماد المتكرر وتعديل الشرح=%s" % (len(clar_edit) == 1 and clar_edit[0]["pins"][0]["change"] == "كبّره وغيّر لونه بعد مراجعة ثانية"))
                 rec("7d. الإحداثيات النسبية تبقى في مكانها عند التكبير (٢٠٠٪)", zoom_ok, "موضع العلامة النسبي بعد التكبير x=%.3f y=%.3f، عرض الصورة=%.0fpx" % (rel["x"], rel["y"], rel["w"]))
                 rec("7e. نقل علامة وإضافة أخرى وحذفها", bool(d2) and bool(two) and bool(one))
                 rec("7f. الصورة الأصلية تبقى دون تغيير (SHA-256 مطابق بعد كل العلامات)", orig_same)
+                rec("7g. زر التالي يحفظ التحديدات وينقل إلى الملاحظة والقرار ثم يستعيد الرسم بعد إعادة الفتح", bool(decision_open) and bool(answer_saved) and bool(committed_after_next) and pin_after_next and drawing_visible_after_next, "decision=%s، سجل التوضيحات=%s، رسم ظاهر=%s" % (decision_open, bool(committed_after_next), drawing_visible_after_next))
                 # مقارنة
                 A.evaluate("id=>{location.hash='#/annotate/'+id}", a1["id"]); A.wait_for_selector("#cmp-select")
                 A.select_option("#cmp-select", a2["id"])
@@ -299,7 +311,7 @@ def main():
                 n_imgs = A.locator("#cmp-view img").count()
                 labels = A.inner_text("#cmp-view")
                 A.screenshot(path=OUT + "/tool-compare.png", full_page=True)
-                rec("7g. عرض الشكل الحالي والمقترح جنباً إلى جنب", n_imgs == 2 and "الشكل الحالي" in labels and "الشكل المقترح" in labels)
+                rec("7h. عرض الشكل الحالي والمقترح جنباً إلى جنب", n_imgs == 2 and "الشكل الحالي" in labels and "الشكل المقترح" in labels)
             run_test("7", t7)
 
             # ───── 8) التصدير

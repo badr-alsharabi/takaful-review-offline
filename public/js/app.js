@@ -194,10 +194,19 @@
   }
   async function commitClarification(att) {
     await flushPending();
-    if (!(att.pins || []).length && !(att.strokes || []).length) return "empty";
-    const snapshot = JSON.stringify({ pins: att.pins || [], strokes: att.strokes || [] });
     const id = att.itemId + "::" + att.id;
     const old = S.clarifications.get(id);
+    if (!(att.pins || []).length && !(att.strokes || []).length) {
+      if (!old) return "empty";
+      setSave("saving");
+      try {
+        await DB.del("clarifications", id);
+        S.clarifications.delete(id);
+        await touch(); showWarn(null); setSave("saved");
+        return "removed";
+      } catch (e) { onSaveError(e); return "error"; }
+    }
+    const snapshot = JSON.stringify({ pins: att.pins || [], strokes: att.strokes || [] });
     if (old && old.snapshot === snapshot) return "unchanged";
     const record = {
       id: id, itemId: att.itemId, attachmentId: att.id, imageName: att.name,
@@ -676,7 +685,7 @@
     const sIdx = screens.findIndex(function (i) { return i.id === att.itemId; });
     const imgsOfItem = attsOf(att.itemId).filter(function (a) { return a.kind === "image"; });
     const imgNo = imgsOfItem.findIndex(function (a) { return a.id === att.id; }) + 1;
-    let scale = 1, selected = null, moving = null, addMode = true, drawMode = false, activeStroke = null;
+    let scale = 1, selected = att.pins.length ? att.pins[0].id : null, moving = null, addMode = true, drawMode = false, activeStroke = null;
     let ink = "#e11d48", inkWidth = 4;
 
     const info = h("div", { class: "card small", id: "annot-info" },
@@ -866,6 +875,19 @@
     } }, "اعتماد التحديدات ونقلها إلى التوضيحات");
     const itemIndex = D.items.findIndex(function (x) { return x.id === att.itemId; });
     const nextIt = D.items[itemIndex + 1];
+    const nextToDecision = h("button", { class: "btn primary next-step", id: "next-to-decision", onclick: async function () {
+      if (nextToDecision.disabled) return;
+      nextToDecision.disabled = true;
+      try {
+        await flushPending();
+        if (!(await saveAtt(att))) return;
+        const result = await commitClarification(att);
+        if (result === "error") { toast("تعذر حفظ التحديدات؛ بقيت في صفحة الرسم. راجع حالة الحفظ ثم أعد المحاولة.", 4200); return; }
+        if (result === "saved") toast("تم حفظ التحديدات واعتمادها؛ يمكنك الآن كتابة الملاحظة واختيار القرار.", 3600);
+        else if (result === "removed") toast("تم حفظ إزالة التحديدات القديمة.", 2600);
+        location.hash = "#/item/" + encodeURIComponent(it.id);
+      } finally { nextToDecision.disabled = false; }
+    } }, "التالي: الملاحظة والقرار ›");
 
     v.append(info,
       h("div", { class: "card", gap: "8px" },
@@ -878,6 +900,7 @@
         h("button", { class: "btn small", id: "toggle-add", onclick: function () { addMode = !addMode; drawMode = false; canvas.style.pointerEvents = "none"; penBtn.textContent = "✏️ تشغيل القلم"; penBtn.classList.remove("primary"); moving = null; this.textContent = addMode ? "📍 وضع الإضافة: مفعّل" : "📍 إضافة علامة"; drawHint(); } }, "📍 وضع الإضافة: مفعّل")),
       hint, scroll, editor, list, cmpBox,
       commitBtn,
+      nextToDecision,
       h("div", { class: "nav2" },
         h("a", { class: "btn", id: "back-to-decision", href: "#/item/" + encodeURIComponent(it.id) }, "العودة إلى قرار هذا البند"),
         nextIt ? h("a", { class: "btn primary", id: "next-item-decision", href: "#/item/" + encodeURIComponent(nextIt.id) }, "الانتقال إلى قرار البند التالي ›") : h("a", { class: "btn", href: "#/home" }, "إنهاء المراجعة")));

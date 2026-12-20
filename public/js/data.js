@@ -529,5 +529,5 @@ window.TK_DATA = (function () {
     const shot = FEATURE_REFS[id];
     if (item && shot) item.ref = { src: "assets/screens/" + shot[0], caption: "لقطة فعلية من فيديو TAKAFUL — 18 ديسمبر 2026، الدقيقة " + shot[1] + " (مرجع بصري)", source: "video" };
   });
-  return { sections: sections, items: items, sources: sources, version: "1.2.0" };
+  return { sections: sections, items: items, sources: sources, version: "1.2.1" };
 })();
