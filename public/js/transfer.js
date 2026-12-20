@@ -25,7 +25,7 @@
 
   /* ───────── بناء الحزمة ───────── */
   async function buildPackage() {
-    TK.flushPending();
+    await TK.flushPending();
     const D = TK.D, files = [], attMeta = [];
     const attsAll = Array.from(S.atts.values()).sort(function (a, b) { return a.createdAt < b.createdAt ? -1 : 1; });
 
@@ -59,7 +59,7 @@
       schema: SCHEMA, tool: "takaful-review-tool", toolVersion: D.version, project: "TAKAFUL | تكافل",
       exportedAt: TK.nowISO(), createdAt: S.meta.createdAt, updatedAt: S.meta.updatedAt, lastItemId: S.meta.lastItemId,
       progress: { total: st.total, reviewed: st.reviewed, pending: st.pending, percent: st.pct, byDecision: st.by },
-      items: items, attachments: attMeta
+      items: items, attachments: attMeta, clarifications: Array.from(S.clarifications.values())
     };
     const jsonBytes = enc.encode(JSON.stringify(model, null, 2));
     files.unshift({ name: "review.json", data: jsonBytes });
@@ -86,6 +86,7 @@
       "",
       "محتويات الحزمة:",
       "- review.json            : جميع القرارات والملاحظات والعلامات (للقراءة الآلية، ومنه يعمل الاستيراد).",
+      "- سجل التوضيحات          : العلامات والرسومات التي اعتمدتها لكل صورة، دون تكرار.",
       "- attachments/           : الصور والتسجيلات الصوتية الفعلية، في مجلد لكل عنصر.",
       "- attachments-index.csv  : جدول يربط كل مرفق بعنصر المراجعة (افتحه بـ Excel).",
       "- report.html            : تقرير مقروء. افتحه بالمتصفح بعد فك الضغط ليظهر المرفقات.",
@@ -115,6 +116,10 @@
             (a.strokes || []).forEach(function (stroke) {
               const pts = (stroke.points || []).map(function (p) { return (p.x * 1000).toFixed(1) + "," + (p.y * 1000).toFixed(1); }).join(" ");
               if (pts) overlay += '<polyline points="' + pts + '" fill="none" stroke="' + (/^#[0-9a-fA-F]{6}$/.test(stroke.color || "") ? stroke.color : "#e11d48") + '" stroke-width="' + Math.max(2, Math.min(20, Number(stroke.width) || 4)) + '" stroke-linecap="round" stroke-linejoin="round"/>';
+            });
+            (a.pins || []).forEach(function (p) {
+              const x = (Number(p.x) * 1000).toFixed(1), y = (Number(p.y) * 1000).toFixed(1);
+              overlay += '<circle cx="' + x + '" cy="' + y + '" r="28" fill="#b3261e" stroke="#fff" stroke-width="8"/><text x="' + x + '" y="' + y + '" text-anchor="middle" dominant-baseline="central" fill="#fff" font-size="34" font-weight="bold">' + Number(p.n) + '</text>';
             });
             body += '<figure><div class="annotated"><img src="' + esc(a.file) + '" alt="">' + (overlay ? '<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="علامات القلم">' + overlay + '</svg>' : "") + '</div><figcaption>' + esc(a.caption || a.name) + "</figcaption></figure>";
           } else body += "<p>🎧 " + esc(a.caption || a.name) + '<br><audio controls src="' + esc(a.file) + '"></audio></p>';
@@ -173,6 +178,7 @@
     try { model = JSON.parse(dec.decode(await zip.get("review.json"))); } catch (e) { throw new Error("ملف review.json داخل الحزمة تالف: " + e.message); }
     if (!model || model.schema !== SCHEMA) throw new Error("إصدار الحزمة غير مدعوم أو الملف ليس من أداة المراجعة.");
     if (!Array.isArray(model.items) || !Array.isArray(model.attachments)) throw new Error("بنية review.json ناقصة.");
+    if (model.clarifications != null && !Array.isArray(model.clarifications)) throw new Error("سجل التوضيحات داخل review.json غير صالح.");
     const blobs = new Map();
     for (const a of model.attachments) {
       if (!a || !a.id || !a.itemId || !a.file) throw new Error("بيانات مرفق ناقصة في review.json.");
@@ -186,7 +192,11 @@
     const atts = model.attachments.map(function (a) {
       return { id: a.id, itemId: a.itemId, kind: a.kind, mime: a.mime, name: a.name, size: a.size, blob: blobs.get(a.id), caption: a.caption || "", pins: a.pins || [], strokes: a.strokes || [], role: "normal", compareWith: a.compareWith || null, createdAt: a.createdAt || model.exportedAt, updatedAt: a.updatedAt || model.exportedAt };
     });
-    return { model: model, answers: answers, atts: atts };
+    const knownAtts = new Set(model.attachments.map(function (a) { return a.id; }));
+    const clarifications = (model.clarifications || []).filter(function (c) {
+      return c && c.id && c.itemId && c.attachmentId && knownAtts.has(c.attachmentId) && Array.isArray(c.pins) && Array.isArray(c.strokes);
+    });
+    return { model: model, answers: answers, atts: atts, clarifications: clarifications };
   }
 
   async function importFile(file) {
@@ -199,8 +209,8 @@
       return;
     }
     const body = m.el.querySelector(".modal"); body.innerHTML = "";
-    const hasExisting = S.answers.size > 0 || S.atts.size > 0;
-    const sum = TK.fmt(parsed.answers.length) + " إجابة و" + TK.fmt(parsed.atts.length) + " مرفقاً";
+    const hasExisting = S.answers.size > 0 || S.atts.size > 0 || S.clarifications.size > 0;
+    const sum = TK.fmt(parsed.answers.length) + " إجابة و" + TK.fmt(parsed.atts.length) + " مرفقاً و" + TK.fmt(parsed.clarifications.length) + " توضيحاً";
     body.append(h("h2", null, "الملف سليم ✅"), h("p", { id: "imp-summary" }, "يحتوي " + sum + " (تاريخ التصدير: " + parsed.model.exportedAt + ")."));
     if (!hasExisting) {
       body.append(h("button", { class: "btn primary", id: "imp-go", onclick: async function () { await applyImport(parsed, "replace"); m.close(); } }, "استيراد"),
@@ -228,9 +238,10 @@
     try {
       const metaNext = Object.assign({}, S.meta);
       if (mode === "replace") {
-        const ops = [{ store: "answers", op: "clear" }, { store: "atts", op: "clear" }];
+        const ops = [{ store: "answers", op: "clear" }, { store: "atts", op: "clear" }, { store: "clarifications", op: "clear" }];
         p.answers.forEach(function (a) { ops.push({ store: "answers", op: "put", val: a }); });
         p.atts.forEach(function (a) { ops.push({ store: "atts", op: "put", val: a }); });
+        p.clarifications.forEach(function (c) { ops.push({ store: "clarifications", op: "put", val: c }); });
         metaNext.lastItemId = p.model.lastItemId || null; metaNext.createdAt = p.model.createdAt || TK.nowISO();
         metaNext.updatedAt = TK.nowISO(); metaNext.lastChangeAt = metaNext.updatedAt;
         ops.push({ store: "meta", op: "put", val: metaNext });
@@ -242,6 +253,10 @@
           if (!cur || !cur.updatedAt || (a.updatedAt || "") > cur.updatedAt) { ops.push({ store: "answers", op: "put", val: a }); ca++; }
         });
         p.atts.forEach(function (a) { if (!S.atts.has(a.id)) { ops.push({ store: "atts", op: "put", val: a }); cat++; } });
+        p.clarifications.forEach(function (c) {
+          const cur = S.clarifications.get(c.id);
+          if (!cur || (c.updatedAt || "") > (cur.updatedAt || "")) ops.push({ store: "clarifications", op: "put", val: c });
+        });
         metaNext.updatedAt = TK.nowISO(); metaNext.lastChangeAt = metaNext.updatedAt; if (!metaNext.createdAt) metaNext.createdAt = metaNext.updatedAt;
         ops.push({ store: "meta", op: "put", val: metaNext });
         await DB.batch(ops);

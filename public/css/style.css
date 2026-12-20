@@ -94,6 +94,8 @@ details.sec>summary::-webkit-details-marker{display:none}
 .cmp h4{margin:2px 0;text-align:center;font-size:.9rem}
 .pin.ro{width:22px;height:22px;font-size:.7rem}
 .srcrow{border-top:1px solid var(--line);padding:10px 0}
+.clarification-entry{border:1px solid #c9d8cd;border-radius:12px;padding:10px;margin:10px 0;background:#f5faf6}
+.clarification-pin{border-inline-start:4px solid var(--gold);padding:6px 10px;margin:8px 0;background:#fff;border-radius:8px}
 .s-used{color:var(--ok)}.s-partial{color:var(--mod)}.s-unread{color:var(--bad)}.s-unavailable{color:var(--und)}
 .small{font-size:.85rem;color:var(--mut)}
 

@@ -27,9 +27,9 @@ def sha(b):
 
 READ_DB = """async()=>{return await new Promise((res,rej)=>{const r=indexedDB.open('takaful-review-v1');
 r.onerror=()=>rej(r.error);r.onsuccess=async()=>{const db=r.result;const out={};
-for(const s of ['answers','atts','meta','backups']){out[s]=await new Promise(rs=>{const q=db.transaction(s).objectStore(s).getAll();q.onsuccess=()=>rs(q.result)})}
+ for(const s of ['answers','atts','meta','backups','clarifications']){out[s]=await new Promise(rs=>{const q=db.transaction(s).objectStore(s).getAll();q.onsuccess=()=>rs(q.result)})}
 const mapped=[];for(const a of out.atts){const ab=await a.blob.arrayBuffer();const h=await crypto.subtle.digest('SHA-256',ab);
-mapped.push({id:a.id,itemId:a.itemId,kind:a.kind,mime:a.mime,name:a.name,size:a.blob.size,pins:a.pins,caption:a.caption,compareWith:a.compareWith,sha:[...new Uint8Array(h)].map(x=>x.toString(16).padStart(2,'0')).join('')})}
+mapped.push({id:a.id,itemId:a.itemId,kind:a.kind,mime:a.mime,name:a.name,size:a.blob.size,pins:a.pins,strokes:a.strokes,caption:a.caption,compareWith:a.compareWith,sha:[...new Uint8Array(h)].map(x=>x.toString(16).padStart(2,'0')).join('')})}
 out.atts=mapped;out.backups=out.backups.map(b=>({id:b.id,size:b.size}));db.close();res(out)}})}"""
 
 
@@ -225,6 +225,7 @@ def main():
                 A.evaluate("id=>{location.hash='#/annotate/'+id}", a1["id"])
                 A.wait_for_selector("#stage img")
                 A.wait_for_function("()=>document.querySelector('#stage img').complete")
+                eventually(lambda: A.evaluate("()=>{const i=document.querySelector('#stage img'),c=document.querySelector('#stage canvas');return i&&c&&i.clientWidth>100&&c.clientWidth>100&&Math.abs(i.clientWidth-c.clientWidth)<2}"))
                 box = A.locator("#stage").bounding_box()
                 A.locator("#stage").click(position={"x": box["width"] * 0.25, "y": box["height"] * 0.40})
                 A.wait_for_selector("#pin-element")
@@ -232,6 +233,32 @@ def main():
                 d = eventually(lambda: [x for x in read_db(A)["atts"] if x["id"] == a1["id"] and x["pins"] and x["pins"][0]["change"] == "كبّره وغيّر لونه"])
                 pin = d[0]["pins"][0] if d else None
                 pos_ok = pin and abs(pin["x"] - 0.25) < 0.02 and abs(pin["y"] - 0.40) < 0.02
+                # القلم: اللون والسماكة ومسار الرسم يُحفظان كنقاط نسبية مستقلة عن الصورة.
+                A.click("#pen-mode")
+                A.locator('input[type="color"]').evaluate("e=>{e.value='#0066cc';e.dispatchEvent(new Event('input',{bubbles:true}))}")
+                A.locator('input[type="range"]').evaluate("e=>{e.value='8';e.dispatchEvent(new Event('input',{bubbles:true}))}")
+                A.wait_for_function("()=>{const c=document.querySelector('#stage canvas');return c&&c.width>100&&c.height>100&&c.style.pointerEvents==='auto'}")
+                A.locator("#stage canvas").scroll_into_view_if_needed()
+                cbox = A.locator("#stage canvas").bounding_box()
+                A.mouse.move(cbox["x"] + 20, cbox["y"] + 25); A.mouse.down()
+                A.mouse.move(cbox["x"] + 90, cbox["y"] + 80, steps=6); A.mouse.up()
+                stroke_one = eventually(lambda: [x for x in read_db(A)["atts"] if x["id"] == a1["id"] and len(x.get("strokes", [])) == 1])
+                stroke = stroke_one[0]["strokes"][0] if stroke_one else None
+                A.mouse.move(cbox["x"] + 35, cbox["y"] + 110); A.mouse.down(); A.mouse.move(cbox["x"] + 110, cbox["y"] + 140, steps=4); A.mouse.up()
+                eventually(lambda: [x for x in read_db(A)["atts"] if x["id"] == a1["id"] and len(x.get("strokes", [])) == 2])
+                A.click("#pen-undo")
+                stroke_undo = eventually(lambda: [x for x in read_db(A)["atts"] if x["id"] == a1["id"] and len(x.get("strokes", [])) == 1])
+                A.click("#pen-mode")
+                A.click("#commit-clarifications")
+                A.wait_for_function("()=>document.querySelector('#toast').textContent.includes('تم الحفظ ونقل')")
+                clar1 = eventually(lambda: [x for x in read_db(A)["clarifications"] if x["attachmentId"] == a1["id"]])
+                A.click("#commit-clarifications")
+                A.wait_for_function("()=>document.querySelector('#toast').textContent.includes('معتمدة بالفعل')")
+                clar_repeat = read_db(A)["clarifications"]
+                A.fill("#pin-change", "كبّره وغيّر لونه بعد مراجعة ثانية")
+                A.click("#commit-clarifications")
+                A.wait_for_function("()=>document.querySelector('#toast').textContent.includes('تم الحفظ ونقل')")
+                clar_edit = read_db(A)["clarifications"]
                 # التكبير: الموضع النسبي يبقى ثابتاً
                 A.click("#zoom-in"); A.click("#zoom-in")
                 rel = A.evaluate("""()=>{const i=document.querySelector('#stage img').getBoundingClientRect(),p=document.querySelector('.pin').getBoundingClientRect();
@@ -243,6 +270,7 @@ def main():
                 A.reload(); A.wait_for_selector(".pin")
                 A.click(".pin"); A.wait_for_selector("#pin-element")
                 persisted = A.locator(".pin").count() == 1 and A.input_value("#pin-element") == "زر الحفظ" and A.input_value("#pin-problem") == "صغير جداً"
+                drawing_persisted = eventually(lambda: [x for x in read_db(A)["atts"] if x["id"] == a1["id"] and len(x.get("strokes", [])) == 1 and x["strokes"][0]["color"] == "#0066cc"])
                 # نقل
                 A.click("#pin-move")
                 box = A.locator("#stage").bounding_box()
@@ -259,9 +287,11 @@ def main():
                 after = [x for x in read_db(A)["atts"] if x["id"] == a1["id"]][0]
                 orig_same = after["sha"] == sha(open(SHOT1, "rb").read()) and after["sha"] == a1["sha"]
                 rec("7a. وضع علامة مرقمة وربطها باسم العنصر والمشكلة والتعديل وحفظها واستعادتها", bool(pos_ok) and persisted, "الإحداثيات المحفوظة=%s" % (json.dumps(pin) if pin else None))
-                rec("7b. الإحداثيات النسبية تبقى في مكانها عند التكبير (٢٠٠٪)", zoom_ok, "موضع العلامة النسبي بعد التكبير x=%.3f y=%.3f، عرض الصورة=%.0fpx" % (rel["x"], rel["y"], rel["w"]))
-                rec("7c. نقل علامة وإضافة أخرى وحذفها", bool(d2) and bool(two) and bool(one))
-                rec("7d. الصورة الأصلية تبقى دون تغيير (SHA-256 مطابق بعد كل العلامات)", orig_same)
+                rec("7b. قلم حر بلون وسماكة محددين، التراجع عن آخر خط، ثم الاستعادة بعد إعادة الفتح", bool(stroke) and stroke["color"] == "#0066cc" and stroke["width"] == 8 and len(stroke["points"]) >= 2 and bool(stroke_undo) and bool(drawing_persisted), "لون=%s، سماكة=%s، نقاط=%s، استعادة=%s" % (stroke and stroke["color"], stroke and stroke["width"], len(stroke["points"]) if stroke else 0, bool(drawing_persisted)))
+                rec("7c. اعتماد التحديدات وحفظ العلامات والرسومات في سجل التوضيحات", bool(clar1) and len(clar_repeat) == 1 and len(clar_edit) == 1 and clar_edit[0]["pins"][0]["change"] == "كبّره وغيّر لونه بعد مراجعة ثانية" and len(clar_edit[0]["strokes"]) == 1, "سجل واحد بعد الاعتماد المتكرر وتعديل الشرح=%s" % (len(clar_edit) == 1 and clar_edit[0]["pins"][0]["change"] == "كبّره وغيّر لونه بعد مراجعة ثانية"))
+                rec("7d. الإحداثيات النسبية تبقى في مكانها عند التكبير (٢٠٠٪)", zoom_ok, "موضع العلامة النسبي بعد التكبير x=%.3f y=%.3f، عرض الصورة=%.0fpx" % (rel["x"], rel["y"], rel["w"]))
+                rec("7e. نقل علامة وإضافة أخرى وحذفها", bool(d2) and bool(two) and bool(one))
+                rec("7f. الصورة الأصلية تبقى دون تغيير (SHA-256 مطابق بعد كل العلامات)", orig_same)
                 # مقارنة
                 A.evaluate("id=>{location.hash='#/annotate/'+id}", a1["id"]); A.wait_for_selector("#cmp-select")
                 A.select_option("#cmp-select", a2["id"])
@@ -269,7 +299,7 @@ def main():
                 n_imgs = A.locator("#cmp-view img").count()
                 labels = A.inner_text("#cmp-view")
                 A.screenshot(path=OUT + "/tool-compare.png", full_page=True)
-                rec("7e. عرض الشكل الحالي والمقترح جنباً إلى جنب", n_imgs == 2 and "الشكل الحالي" in labels and "الشكل المقترح" in labels)
+                rec("7g. عرض الشكل الحالي والمقترح جنباً إلى جنب", n_imgs == 2 and "الشكل الحالي" in labels and "الشكل المقترح" in labels)
             run_test("7", t7)
 
             # ───── 8) التصدير
@@ -298,11 +328,29 @@ def main():
                 state["export_path"] = path; state["export_json"] = rj
                 html = z.read("report.html").decode("utf-8")
                 csvt = z.read("attachments-index.csv").decode("utf-8-sig")
-                ok = bad is None and have_must and all_att and hashes_ok and len(rj["attachments"]) == len(dbs["atts"]) == 4 and len(rj["items"]) == 73 and "المصروفات والرصيد" in html and "لقطة اللوحة" in csvt
+                clar_ok = len(rj.get("clarifications", [])) == len(dbs["clarifications"]) == 1 and rj["clarifications"][0]["strokes"] and rj["clarifications"][0]["pins"][0]["change"] == "كبّره وغيّر لونه بعد مراجعة ثانية"
+                ok = bad is None and have_must and all_att and hashes_ok and clar_ok and len(rj["attachments"]) == len(dbs["atts"]) == 4 and len(rj["items"]) == 73 and "المصروفات والرصيد" in html and "لقطة اللوحة" in csvt and "<circle" in html
                 rec("8. تصدير ZIP والتأكد من وجود كل الملفات والمرفقات فعلياً بداخله", ok,
-                    "ملفات=%d، مرفقات=%d (مطابقة SHA-256 للقاعدة=%s)، عناصر JSON=%d، testzip=%s" % (len(names), len(rj["attachments"]), hashes_ok, len(rj["items"]), bad))
+                    "ملفات=%d، مرفقات=%d (مطابقة SHA-256=%s)، سجل التوضيحات مطابق=%s، عناصر=%d، testzip=%s" % (len(names), len(rj["attachments"]), hashes_ok, clar_ok, len(rj["items"]), bad))
                 A.screenshot(path=OUT + "/tool-export.png")
             run_test("8", t8)
+
+            # ───── 8b) إنشاء PDF مستقل من المصدر المحلي الموحد
+            def t8b():
+                open_home(A)
+                with A.expect_download(timeout=120000) as dl:
+                    A.click("#btn-pdf")
+                    A.wait_for_function("()=>window.__lastPdf && window.__lastPdf.pages >= 73", timeout=120000)
+                path = OUT + "/guide.pdf"; dl.value.save_as(path)
+                pdf = open(path, "rb").read()
+                pages = pdf.count(b"/Type /Page /Parent")
+                no_forms = b"/AcroForm" not in pdf and b"/Widget" not in pdf
+                has_images = b"/Subtype /Image" in pdf and b"/DCTDecode" in pdf
+                ok = pdf.startswith(b"%PDF-1.4") and pages >= 73 and no_forms and has_images
+                state["pdf_path"] = path
+                rec("8b. إنشاء PDF مستقل من المصدر نفسه (صور محلية وعلامات مرسومة، للقراءة فقط)", ok,
+                    "حجم=%d بايت، صفحات=%d، صور مضمّنة=%s، لا خانات/نماذج=%s" % (len(pdf), pages, has_images, no_forms))
+            run_test("8b", t8b)
 
             # ───── 9) الاستيراد على جهاز/متصفح جديد
             def t9():
@@ -321,10 +369,14 @@ def main():
                 b_ans = {a["id"]: (a["decision"], a["note"]) for a in dbs["answers"]}
                 a_att = sorted((x["id"], x["sha"], x["caption"], json.dumps(x["pins"], sort_keys=True)) for x in dba["atts"])
                 b_att = sorted((x["id"], x["sha"], x["caption"], json.dumps(x["pins"], sort_keys=True)) for x in dbs["atts"])
+                a_clar = sorted((x["id"], json.dumps(x["pins"], sort_keys=True), json.dumps(x["strokes"], sort_keys=True)) for x in dba["clarifications"])
+                b_clar = sorted((x["id"], json.dumps(x["pins"], sort_keys=True), json.dumps(x["strokes"], sort_keys=True)) for x in dbs["clarifications"])
                 goto_item(B, "sc-dash")
                 n_cards = B.locator(".att").count()
-                ok = a_ans == b_ans and a_att == b_att and n_cards == 4
-                rec("9. استيراد ZIP على جهاز جديد واستعادة الإجابات والمرفقات والعلامات", ok, "إجابات مطابقة=%s، مرفقات (محتوى+وصف+علامات) مطابقة=%s، بطاقات المرفقات=%d" % (a_ans == b_ans, a_att == b_att, n_cards))
+                goto_item(B, "sc-dash")
+                log_ok = "سجل التوضيحات المعتمد" in B.inner_text("#clarification-card")
+                ok = a_ans == b_ans and a_att == b_att and a_clar == b_clar and n_cards == 4 and log_ok
+                rec("9. استيراد ZIP على جهاز جديد واستعادة الإجابات والمرفقات والعلامات وسجل التوضيحات", ok, "إجابات=%s، المرفقات=%s، التوضيحات (علامات+رسوم)=%s، بطاقات=%d" % (a_ans == b_ans, a_att == b_att, a_clar == b_clar and log_ok, n_cards))
                 B.close()
             run_test("9", t9)
 
@@ -425,6 +477,29 @@ def main():
                 rec("12. فشل الحفظ (امتلاء المساحة): تحذير واضح ولا يوهم بالحفظ، ثم يزول عند النجاح", shown and "مساحة" in warn and "لم يُحفظ" in chip and cleared, "الشارة=«%s»" % chip)
                 A.screenshot(path=OUT + "/tool-save-error.png")
             run_test("12", t12)
+
+            # ───── 12b) إعادة التعيين بموافقتين، مع الاحتفاظ بأصول الأداة والبنود
+            def t12b():
+                open_home(A)
+                before = read_db(A)
+                A.evaluate("()=>{window.__confirmCount=0;window.confirm=()=>{window.__confirmCount++;return false}}")
+                A.click("#btn-reset")
+                first_count = A.evaluate("()=>window.__confirmCount")
+                after_cancel1 = read_db(A)
+                A.evaluate("()=>{window.__confirmCount=0;window.confirm=()=>{window.__confirmCount++;return window.__confirmCount===1}}")
+                A.click("#btn-reset")
+                second_count = A.evaluate("()=>window.__confirmCount")
+                after_cancel2 = read_db(A)
+                canceled_ok = first_count == 1 and second_count == 2 and len(after_cancel1["answers"]) == len(before["answers"]) and len(after_cancel2["atts"]) == len(before["atts"])
+                A.evaluate("()=>{window.confirm=()=>true}")
+                A.click("#btn-reset")
+                A.wait_for_function("()=>TK.S.answers.size===0&&TK.S.atts.size===0&&TK.S.clarifications.size===0")
+                after = read_db(A)
+                preserved = A.evaluate("async()=>({items:TK.D.items.length,sections:TK.D.sections.length,image:(await fetch('assets/screens/screen-dashboard.webp')).ok,buttons:!!document.querySelector('#btn-continue')})")
+                cleared = not after["answers"] and not after["atts"] and not after["clarifications"] and not after["backups"]
+                rec("12b. إعادة التعيين تتطلب موافقتين؛ الإلغاء يبقي البيانات والقبول يحذف التقدم فقط", canceled_ok and cleared and preserved["items"] == 73 and preserved["sections"] == 9 and preserved["image"] and preserved["buttons"],
+                    "الإلغاء حفظ البيانات=%s، التقدم محذوف=%s، البنود=%d، الأقسام=%d، الصورة والأداة باقية=%s" % (canceled_ok, cleared, preserved["items"], preserved["sections"], preserved["image"] and preserved["buttons"]))
+            run_test("12b", t12b)
 
             # ───── 13) دون إنترنت بعد أول تشغيل
             def t13():

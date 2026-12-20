@@ -19,6 +19,7 @@
   const S = {
     answers: new Map(),
     atts: new Map(),
+    clarifications: new Map(),
     meta: { k: "state", lastItemId: null, createdAt: null, updatedAt: null, lastChangeAt: null, lastExportAt: null },
     urls: new Map(),
     ready: false,
@@ -104,17 +105,24 @@
   }
 
   const pending = new Map(); // مفتاح → دالة حفظ مؤجلة
+  const inFlight = new Set();
+  function runDeferred(key, rec) {
+    pending.delete(key);
+    const job = Promise.resolve().then(rec.fn);
+    inFlight.add(job);
+    job.catch(onSaveError).finally(function () { inFlight.delete(job); });
+  }
   function defer(key, fn, ms) {
     const old = pending.get(key);
     if (old) clearTimeout(old.t);
     setSave("saving");
-    const rec = { fn: fn, t: setTimeout(function () { pending.delete(key); fn(); }, ms || 350) };
+    const rec = { fn: fn, t: setTimeout(function () { runDeferred(key, rec); }, ms || 350) };
     pending.set(key, rec);
   }
-  function flushPending() {
-    const list = Array.from(pending.values());
-    pending.clear();
-    list.forEach(function (r) { clearTimeout(r.t); r.fn(); });
+  async function flushPending() {
+    const list = Array.from(pending.entries());
+    list.forEach(function (entry) { clearTimeout(entry[1].t); runDeferred(entry[0], entry[1]); });
+    await Promise.allSettled(Array.from(inFlight));
   }
   window.addEventListener("pagehide", flushPending);
   document.addEventListener("visibilitychange", function () { if (document.visibilityState === "hidden") flushPending(); });
@@ -130,13 +138,18 @@
       await touch();
       showWarn(null);
       setSave("saved");
-    } catch (e) { onSaveError(e); }
+      return true;
+    } catch (e) { onSaveError(e); return false; }
   }
   function isReviewed(id) { const d = getAns(id).decision; return d === "agree" || d === "disagree" || d === "modify"; }
   function attsOf(itemId) {
     return Array.from(S.atts.values()).filter(function (a) { return a.itemId === itemId; }).sort(function (a, b) { return a.createdAt < b.createdAt ? -1 : 1; });
   }
-  function hasData(id) { const a = getAns(id); return a.decision !== "undecided" || a.note.trim() !== "" || attsOf(id).length > 0; }
+  function clarificationsOf(itemId) {
+    return Array.from(S.clarifications.values()).filter(function (c) { return c.itemId === itemId; })
+      .sort(function (a, b) { return a.updatedAt < b.updatedAt ? -1 : 1; });
+  }
+  function hasData(id) { const a = getAns(id); return a.decision !== "undecided" || a.note.trim() !== "" || attsOf(id).length > 0 || clarificationsOf(id).length > 0; }
   function stats() {
     const total = D.items.length;
     let reviewed = 0; const by = { agree: 0, disagree: 0, modify: 0, undecided: 0 };
@@ -176,8 +189,47 @@
   async function saveAtt(att) {
     att.updatedAt = nowISO();
     setSave("saving");
-    try { await DB.put("atts", att); S.atts.set(att.id, att); await touch(); showWarn(null); setSave("saved"); }
-    catch (e) { onSaveError(e); }
+    try { await DB.put("atts", att); S.atts.set(att.id, att); await touch(); showWarn(null); setSave("saved"); return true; }
+    catch (e) { onSaveError(e); return false; }
+  }
+  async function commitClarification(att) {
+    await flushPending();
+    if (!(att.pins || []).length && !(att.strokes || []).length) return "empty";
+    const snapshot = JSON.stringify({ pins: att.pins || [], strokes: att.strokes || [] });
+    const id = att.itemId + "::" + att.id;
+    const old = S.clarifications.get(id);
+    if (old && old.snapshot === snapshot) return "unchanged";
+    const record = {
+      id: id, itemId: att.itemId, attachmentId: att.id, imageName: att.name,
+      pins: JSON.parse(JSON.stringify(att.pins || [])),
+      strokes: JSON.parse(JSON.stringify(att.strokes || [])),
+      snapshot: snapshot, updatedAt: nowISO()
+    };
+    setSave("saving");
+    try {
+      await DB.put("clarifications", record);
+      S.clarifications.set(id, record);
+      await touch(); showWarn(null); setSave("saved");
+      return "saved";
+    } catch (e) { onSaveError(e); return "error"; }
+  }
+  async function resetReview() {
+    if (!confirm("تحذير: سيُحذف تقدم المراجعة على هذا الجهاز، بما فيه القرارات والملاحظات والصور التي أرفقتها والرسومات والعلامات والتسجيلات وملفات النسخ الاحتياطية. ستبقى ملفات الأداة وبنودها وصورها المرجعية كما هي. هل تريد المتابعة؟")) return;
+    if (!confirm("تأكيد نهائي: لا يمكن التراجع عن إعادة التعيين بعد إتمامها. هل تريد حذف تقدم المراجعة الآن؟")) return;
+    const t = nowISO();
+    const metaNext = Object.assign({}, S.meta, { lastItemId: null, updatedAt: t, lastChangeAt: t, lastExportAt: null });
+    setSave("saving");
+    try {
+      await DB.batch([
+        { store: "answers", op: "clear" }, { store: "atts", op: "clear" },
+        { store: "clarifications", op: "clear" }, { store: "backups", op: "clear" },
+        { store: "meta", op: "put", val: metaNext }
+      ]);
+      S.urls.forEach(function (u) { URL.revokeObjectURL(u.url); });
+      S.urls.clear(); S.answers.clear(); S.atts.clear(); S.clarifications.clear(); S.meta = metaNext;
+      showWarn(null); setSave("saved"); toast("تمت إعادة تعيين تقدم المراجعة؛ بقيت البنود والصور الأصلية محفوظة.", 4200);
+      route();
+    } catch (e) { onSaveError(e); }
   }
   async function deleteAtt(att) {
     setSave("saving");
@@ -261,6 +313,7 @@
 
   async function route() {
     flushPending();
+    await flushPending();
     if (currentCleanup) { try { currentCleanup(); } catch (e) { /* تجاهل */ } currentCleanup = null; }
     const hash = location.hash || "#/home";
     const parts = hash.replace(/^#\//, "").split("/");
@@ -300,8 +353,13 @@
       h("a", { class: "btn primary", id: "btn-continue", href: "#/item/" + encodeURIComponent(resumeId) }, "▶ متابعة المراجعة"),
       h("a", { class: "btn", href: "#/answers", id: "btn-answers" }, "📄 عرض جميع الإجابات"),
       h("button", { class: "btn", id: "btn-export", onclick: function () { window.TK.transfer.exportDialog(); } }, "📤 تصدير ملف المراجعة"),
+      h("button", { class: "btn", id: "btn-pdf", onclick: function () { window.TK.pdf.exportPDF(); } }, "📕 إنشاء دليل PDF للقراءة فقط"),
       h("button", { class: "btn", id: "btn-import", onclick: function () { window.TK.transfer.importPick(); } }, "📥 استيراد مراجعة سابقة")
     );
+    v.append(h("div", { class: "card" },
+      h("h3", null, "إدارة تقدم المراجعة"),
+      h("p", { class: "small" }, "إعادة التعيين تحذف بيانات المراجعة المحلية والتسجيلات والمرفقات والنسخ الاحتياطية فقط؛ لا تحذف ملفات الأداة أو الصور المرجعية أو البنود."),
+      h("button", { class: "btn danger", id: "btn-reset", onclick: resetReview }, "إعادة تعيين جميع المراجعات")));
     if (hasUnexported()) {
       v.append(h("div", { class: "card", id: "unexported", style: "border-color:#d9a400;background:#fff8e1" },
         "⚠️ لديك تغييرات لم تُصدَّر بعد. الحفظ هنا على هذا الجهاز فقط؛ صدّر الملف وأرسله لتضمن انتقاله."));
@@ -380,11 +438,13 @@
   }
 
   /* ───────── بطاقة عنصر ───────── */
-  function renderItem(v, id) {
+  async function renderItem(v, id) {
     const it = byId.get(id);
     if (!it) { v.append(h("div", { class: "card" }, "العنصر غير موجود.", h("a", { class: "btn", href: "#/list" }, "العودة للعناصر"))); return; }
     setTop(it.t, "#/list"); setNav("list");
-    S.meta.lastItemId = id; DB.put("meta", S.meta).catch(function () {});
+    S.meta.lastItemId = id; setSave("saving");
+    try { await DB.put("meta", S.meta); setSave("saved"); }
+    catch (e) { onSaveError(e); }
     const idx = D.items.indexOf(it);
     const sec = secById.get(it.sec);
 
@@ -411,6 +471,28 @@
 
     const attBox = h("div", { id: "atts" });
     const recBox = h("div", { id: "recbox" });
+    const clarBox = h("div", { id: "clarifications" });
+    function drawClarifications() {
+      clarBox.innerHTML = "";
+      const entries = clarificationsOf(id);
+      clarBox.append(h("h3", null, "سجل التوضيحات المعتمد"));
+      if (!entries.length) { clarBox.append(h("p", { class: "small" }, "لا توجد تحديدات معتمدة لهذا البند بعد. افتح صورة، أضف العلامات أو الرسومات، ثم اضغط زر الاعتماد.")); return; }
+      entries.forEach(function (c) {
+        const card = h("div", { class: "clarification-entry", dataset: { clarification: c.id } },
+          h("b", null, c.imageName || "صورة مرتبطة بالبند"),
+          h("div", { class: "small" }, "آخر اعتماد: " + new Date(c.updatedAt).toLocaleString("ar")),
+          h("div", { class: "small" }, "عدد العلامات: " + fmt((c.pins || []).length) + " · الرسومات: " + fmt((c.strokes || []).length)));
+        (c.pins || []).forEach(function (p) {
+          card.append(h("div", { class: "clarification-pin" },
+            h("b", null, "العلامة " + fmt(p.n) + (p.element ? " — " + p.element : "")),
+            h("div", null, "المشكلة: " + (p.problem || "غير موصوفة")),
+            h("div", null, "التعديل المطلوب: " + (p.change || "غير موصوف")),
+            h("div", { class: "small" }, "الإحداثيات النسبية للصورة: " + (Number(p.x * 100).toFixed(1)) + "٪ أفقياً، " + (Number(p.y * 100).toFixed(1)) + "٪ رأسياً")));
+        });
+        if (S.atts.has(c.attachmentId)) card.append(h("a", { class: "btn small", href: "#/annotate/" + encodeURIComponent(c.attachmentId) }, "تعديل العلامات على الصورة"));
+        clarBox.append(card);
+      });
+    }
     function drawAtts() {
       attBox.innerHTML = "";
       const list = attsOf(id);
@@ -458,6 +540,7 @@
       h("div", { class: "card" }, h("h3", null, "قرارك"), decWrap,
         h("p", { class: "small" }, "القرار اختياري. يمكنك ترك العنصر دون قرار والعودة لاحقاً.")),
       h("div", { class: "card" }, h("label", { class: "lbl", for: "note" }, "ملاحظاتك"), note),
+      h("div", { class: "card", id: "clarification-card" }, clarBox),
       h("div", { class: "card" },
         h("h3", null, "المرفقات (صور وتسجيلات)"),
         h("div", { class: "row" },
@@ -470,7 +553,7 @@
         idx < D.items.length - 1 ? h("a", { class: "btn primary", id: "btn-next", href: "#/item/" + encodeURIComponent(D.items[idx + 1].id) }, "التالي ›") : h("a", { class: "btn", href: "#/home" }, "إنهاء"),
         idx > 0 ? h("a", { class: "btn", id: "btn-prev", href: "#/item/" + encodeURIComponent(D.items[idx - 1].id) }, "‹ السابق") : null)
     );
-    micBtn(); drawAtts();
+    drawClarifications(); micBtn(); drawAtts();
   }
 
   function refBlock(it) {
@@ -536,7 +619,7 @@
     const screens = D.items.filter(function (i) { return i.sec === "screens"; });
     const withImgs = screens.filter(function (i) { return i.ref || attsOf(i.id).some(function (a) { return a.kind === "image"; }); }).length;
     v.append(h("div", { class: "card" },
-      h("b", null, "الوضع الحالي: "), "لم أتمكن من استخراج أي لقطة حقيقية لشاشات التطبيق. الـ APK غلاف لموقع منشور ولا يحتوي واجهات، ولم تُرسل الفيديوهات، ولم يمكن تشغيل التطبيق هنا. لا توجد صور مولدة ولا صور من تطبيقات أخرى.",
+      h("b", null, "مصادر الصور: "), "اللقطات المتاحة مستخرجة من فيديو تسجيل TAKAFUL، والشعار من APK. إذا لم تتوفر لقطة مطابقة، يذكر ذلك صراحة؛ لا نستخدم صوراً مولدة أو من تطبيقات أخرى.",
       h("p", null, "الشاشات التي لها صورة: " + fmt(withImgs) + " من " + fmt(screens.length) + ". يمكنك إضافة لقطاتك من الهاتف داخل بطاقة كل شاشة.")));
     const grid = h("div", { class: "grid", id: "gallery-grid" });
     const logoItem = byId.get("id-name");
@@ -548,7 +631,7 @@
       else if (i.ref) media = h("img", { src: i.ref.src, alt: i.t });
       else media = h("div", { class: "noimg" }, "لا توجد صورة مرجعية مؤكدة — تحتاج صورة مرجعية");
       grid.append(h("a", { class: "tile", href: "#/item/" + encodeURIComponent(i.id), dataset: { item: i.id } }, media, h("b", null, i.t),
-        h("small", { class: "small" }, i.ref ? "صورة حقيقية من APK" : imgs.length ? "لقطتك (" + fmt(imgs.length) + ")" : "مستنتجة من الكود")));
+        h("small", { class: "small" }, i.ref ? (i.ref.source === "APK" ? "شعار حقيقي مستخرج من APK" : "لقطة فعلية من فيديو TAKAFUL") : imgs.length ? "لقطتك (" + fmt(imgs.length) + ")" : "لا توجد لقطة مرجعية مؤكدة")));
     });
     v.append(grid);
   }
@@ -640,6 +723,10 @@
     }
     img.addEventListener("load", resizeCanvas);
     if (img.complete) setTimeout(resizeCanvas, 0);
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(resizeCanvas);
+      ro.observe(img);
+    } else window.addEventListener("resize", resizeCanvas);
     function pointFromEvent(ev) {
       const r = canvas.getBoundingClientRect();
       return { x: Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height)) };
@@ -765,6 +852,20 @@
       if (!confirm("مسح كل الرسومات بالقلم؟")) return;
       att.strokes = []; await saveAtt(att); drawAll();
     } }, "مسح الرسومات");
+    const commitBtn = h("button", { class: "btn primary", id: "commit-clarifications", onclick: async function () {
+      commitBtn.disabled = true;
+      try {
+        await flushPending();
+        if (!(att.pins || []).length && !(att.strokes || []).length) { toast("أضف علامة أو رسماً قبل اعتماد التحديدات."); return; }
+        if (!(await saveAtt(att))) return;
+        const result = await commitClarification(att);
+        if (result === "saved") toast("تم الحفظ ونقل العلامات والرسومات إلى سجل التوضيحات.", 3800);
+        else if (result === "unchanged") toast("هذه التحديدات معتمدة بالفعل ولم تتغير؛ لم يُنشأ سجل مكرر.", 4200);
+        else toast("تعذر اعتماد التحديدات؛ راجع حالة الحفظ بالأعلى.", 3800);
+      } finally { commitBtn.disabled = false; }
+    } }, "اعتماد التحديدات ونقلها إلى التوضيحات");
+    const itemIndex = D.items.findIndex(function (x) { return x.id === att.itemId; });
+    const nextIt = D.items[itemIndex + 1];
 
     v.append(info,
       h("div", { class: "card", gap: "8px" },
@@ -775,7 +876,11 @@
         h("button", { class: "btn small", id: "zoom-out", onclick: function () { setScale(scale - 0.5); } }, "➖"), zl,
         h("button", { class: "btn small", id: "zoom-in", onclick: function () { setScale(scale + 0.5); } }, "➕"),
         h("button", { class: "btn small", id: "toggle-add", onclick: function () { addMode = !addMode; drawMode = false; canvas.style.pointerEvents = "none"; penBtn.textContent = "✏️ تشغيل القلم"; penBtn.classList.remove("primary"); moving = null; this.textContent = addMode ? "📍 وضع الإضافة: مفعّل" : "📍 إضافة علامة"; drawHint(); } }, "📍 وضع الإضافة: مفعّل")),
-      hint, scroll, editor, list, cmpBox);
+      hint, scroll, editor, list, cmpBox,
+      commitBtn,
+      h("div", { class: "nav2" },
+        h("a", { class: "btn", id: "back-to-decision", href: "#/item/" + encodeURIComponent(it.id) }, "العودة إلى قرار هذا البند"),
+        nextIt ? h("a", { class: "btn primary", id: "next-item-decision", href: "#/item/" + encodeURIComponent(nextIt.id) }, "الانتقال إلى قرار البند التالي ›") : h("a", { class: "btn", href: "#/home" }, "إنهاء المراجعة")));
     drawAll(); drawCompare();
   }
 
@@ -783,9 +888,11 @@
   async function loadAll() {
     const answers = await DB.getAll("answers");
     const atts = await DB.getAll("atts");
+    const clarifications = await DB.getAll("clarifications");
     const meta = await DB.get("meta", "state");
     S.answers = new Map(answers.map(function (a) { return [a.id, a]; }));
     S.atts = new Map(atts.map(function (a) { a.pins = a.pins || []; a.strokes = a.strokes || []; return [a.id, a]; }));
+    S.clarifications = new Map(clarifications.map(function (c) { return [c.id, c]; }));
     if (meta) S.meta = Object.assign(S.meta, meta);
   }
 
@@ -812,7 +919,8 @@
     D: D, S: S, byId: byId, secById: secById, DEC: DEC, EV: EV, ST: ST, BASIS: BASIS,
     h: h, $: $, fmt: fmt, esc: esc, uid: uid, nowISO: nowISO, toast: toast, setSave: setSave, showWarn: showWarn,
     onSaveError: onSaveError, touch: touch, loadAll: loadAll, route: route, extFromMime: extFromMime,
-    getAns: getAns, attsOf: attsOf, hasData: hasData, stats: stats, isReviewed: isReviewed, flushPending: flushPending,
+    getAns: getAns, attsOf: attsOf, clarificationsOf: clarificationsOf, commitClarification: commitClarification,
+    resetReview: resetReview, hasData: hasData, stats: stats, isReviewed: isReviewed, flushPending: flushPending,
     ready: null
   };
   window.TK.ready = boot();

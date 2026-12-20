@@ -2,22 +2,30 @@
 (function (global) {
   "use strict";
   const DB_NAME = "takaful-review-v1";
+  const DB_VERSION = 2;
   let db = null;
 
   function open() {
     return new Promise(function (res, rej) {
       if (!global.indexedDB) return rej(new Error("NO_IDB"));
       let r;
-      try { r = indexedDB.open(DB_NAME, 1); } catch (e) { return rej(e); }
+      try { r = indexedDB.open(DB_NAME, DB_VERSION); } catch (e) { return rej(e); }
       r.onupgradeneeded = function () {
         const d = r.result;
-        d.createObjectStore("meta", { keyPath: "k" });
-        d.createObjectStore("answers", { keyPath: "id" });
-        const a = d.createObjectStore("atts", { keyPath: "id" });
-        a.createIndex("itemId", "itemId");
-        d.createObjectStore("backups", { keyPath: "id" });
+        if (!d.objectStoreNames.contains("meta")) d.createObjectStore("meta", { keyPath: "k" });
+        if (!d.objectStoreNames.contains("answers")) d.createObjectStore("answers", { keyPath: "id" });
+        if (!d.objectStoreNames.contains("atts")) {
+          const a = d.createObjectStore("atts", { keyPath: "id" });
+          a.createIndex("itemId", "itemId");
+        }
+        if (!d.objectStoreNames.contains("backups")) d.createObjectStore("backups", { keyPath: "id" });
+        if (!d.objectStoreNames.contains("clarifications")) d.createObjectStore("clarifications", { keyPath: "id" });
       };
-      r.onsuccess = function () { db = r.result; res(db); };
+      r.onsuccess = function () {
+        db = r.result;
+        db.onversionchange = function () { db.close(); db = null; };
+        res(db);
+      };
       r.onerror = function () { rej(r.error || new Error("IDB_OPEN_FAILED")); };
       r.onblocked = function () { rej(new Error("IDB_BLOCKED")); };
     });
